@@ -1,75 +1,75 @@
-import * as CANNON from 'cannon-es';
-import { getWorldHeight, TERRAIN_SIZE, TERRAIN_SEGMENTS } from './terrain.js';
+import RAPIER from '@dimforge/rapier3d-compat';
+
+let rapierInstance = null;
+
+export async function initRapier() {
+  await RAPIER.init();
+  rapierInstance = RAPIER;
+  return RAPIER;
+}
 
 export function createPhysicsWorld() {
-  const world = new CANNON.World({
-    gravity: new CANNON.Vec3(0, -20, 0),
-  });
-
-  world.broadphase = new CANNON.NaiveBroadphase();
-  world.solver.iterations = 10;
-  world.defaultContactMaterial.friction = 0.3;
-  world.defaultContactMaterial.restitution = 0.1;
-
+  const gravity = { x: 0.0, y: -25.0, z: 0.0 };
+  const world = new rapierInstance.World(gravity);
   return world;
 }
 
-export function createTerrainBody(world) {
-  // Create a heightfield from our terrain
-  const size = TERRAIN_SEGMENTS + 1;
-  const matrix = [];
-  const elementSize = TERRAIN_SIZE / TERRAIN_SEGMENTS;
+export function createTerrainCollider(world, terrainGeometry) {
+  // Extract vertices and indices directly from the Three.js geometry
+  // This guarantees the physics mesh matches the visual mesh exactly
+  const positions = terrainGeometry.attributes.position.array;
+  const index = terrainGeometry.index;
 
-  for (let i = 0; i < size; i++) {
-    matrix.push([]);
-    for (let j = 0; j < size; j++) {
-      // Map grid indices to normalized coordinates
-      const nx = (i / TERRAIN_SEGMENTS - 0.5) * 2;
-      const nz = (j / TERRAIN_SEGMENTS - 0.5) * 2;
-      let h = getWorldHeight(nx * TERRAIN_SIZE / 2, nz * TERRAIN_SIZE / 2);
-      // Clamp minimum height to prevent falling through
-      h = Math.max(h, -3);
-      matrix[i].push(h);
+  // Build vertices array (flat Float32Array of x,y,z)
+  const vertices = new Float32Array(positions.length);
+  for (let i = 0; i < positions.length; i++) {
+    vertices[i] = positions[i];
+  }
+
+  // Build indices array
+  let indices;
+  if (index) {
+    indices = new Uint32Array(index.array);
+  } else {
+    // Non-indexed geometry - generate indices
+    const vertCount = positions.length / 3;
+    indices = new Uint32Array(vertCount);
+    for (let i = 0; i < vertCount; i++) {
+      indices[i] = i;
     }
   }
 
-  const heightfieldShape = new CANNON.Heightfield(matrix, {
-    elementSize: elementSize,
-  });
+  // Create trimesh collider - exact match to visual geometry
+  const groundBodyDesc = rapierInstance.RigidBodyDesc.fixed();
+  const groundBody = world.createRigidBody(groundBodyDesc);
 
-  const terrainBody = new CANNON.Body({
-    mass: 0, // Static
-    type: CANNON.Body.STATIC,
-  });
+  const groundColliderDesc = rapierInstance.ColliderDesc.trimesh(vertices, indices)
+    .setFriction(0.8)
+    .setRestitution(0.0);
+  world.createCollider(groundColliderDesc, groundBody);
 
-  terrainBody.addShape(heightfieldShape);
-
-  // Position the heightfield so it matches the visual terrain
-  terrainBody.position.set(
-    -TERRAIN_SIZE / 2,
-    0,
-    -TERRAIN_SIZE / 2
-  );
-
-  world.addBody(terrainBody);
-  return terrainBody;
+  return groundBody;
 }
 
 export function createPlayerBody(world, startX, startY, startZ) {
-  // Player represented as a sphere for smooth physics
-  const radius = 0.5;
-  const playerShape = new CANNON.Sphere(radius);
+  // Capsule: half-height 0.4, radius 0.3
+  const bodyDesc = rapierInstance.RigidBodyDesc.dynamic()
+    .setTranslation(startX, startY, startZ)
+    .setLinearDamping(2.0)
+    .setAngularDamping(10.0)
+    .lockRotations(); // Prevent tumbling
 
-  const playerBody = new CANNON.Body({
-    mass: 70,
-    shape: playerShape,
-    linearDamping: 0.9,
-    angularDamping: 1.0, // Prevent rolling
-    fixedRotation: true,
-  });
+  const body = world.createRigidBody(bodyDesc);
 
-  playerBody.position.set(startX, startY, startZ);
-  world.addBody(playerBody);
+  const colliderDesc = rapierInstance.ColliderDesc.capsule(0.4, 0.3)
+    .setFriction(0.5)
+    .setRestitution(0.0)
+    .setMass(70);
+  world.createCollider(colliderDesc, body);
 
-  return playerBody;
+  return body;
+}
+
+export function getRapier() {
+  return rapierInstance;
 }

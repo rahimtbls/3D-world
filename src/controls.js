@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
 
 export class FirstPersonControls {
-  constructor(camera, playerBody, domElement) {
+  constructor(camera, playerBody, physicsWorld, domElement) {
     this.camera = camera;
     this.playerBody = playerBody;
+    this.physicsWorld = physicsWorld;
     this.domElement = domElement;
 
     this.enabled = false;
@@ -19,18 +19,20 @@ export class FirstPersonControls {
     this.moveBackward = false;
     this.moveLeft = false;
     this.moveRight = false;
-    this.canJump = false;
+    this.wantJump = false;
     this.sprint = false;
 
-    this.walkSpeed = 40;
-    this.sprintSpeed = 70;
-    this.jumpForce = 12;
+    this.walkSpeed = 18;
+    this.sprintSpeed = 35;
+    this.jumpImpulse = 8;
 
-    // Player height (camera offset from physics body)
-    this.playerHeight = 1.6;
+    // Player height (camera offset from physics body center)
+    this.playerHeight = 0.7;
+
+    // Grounded detection
+    this.grounded = false;
 
     // Vectors for computation
-    this._direction = new THREE.Vector3();
     this._forward = new THREE.Vector3();
     this._right = new THREE.Vector3();
 
@@ -71,20 +73,6 @@ export class FirstPersonControls {
     document.addEventListener('keyup', (e) => {
       this._handleKey(e.code, false);
     });
-
-    // Ground contact detection
-    this.playerBody.addEventListener('collide', (e) => {
-      // Check if collision is from below (ground contact)
-      const contact = e.contact;
-      const normal = contact.ni;
-
-      // If the contact normal points upward, we're on the ground
-      if (contact.bi === this.playerBody) {
-        if (normal.y < -0.5) this.canJump = true;
-      } else {
-        if (normal.y > 0.5) this.canJump = true;
-      }
-    });
   }
 
   _handleKey(code, pressed) {
@@ -108,10 +96,7 @@ export class FirstPersonControls {
         this.moveRight = pressed;
         break;
       case 'Space':
-        if (pressed && this.canJump) {
-          this.playerBody.velocity.y = this.jumpForce;
-          this.canJump = false;
-        }
+        if (pressed) this.wantJump = true;
         break;
       case 'ShiftLeft':
       case 'ShiftRight':
@@ -122,6 +107,13 @@ export class FirstPersonControls {
 
   update(deltaTime) {
     if (!this.enabled) return;
+
+    const pos = this.playerBody.translation();
+    const vel = this.playerBody.linvel();
+
+    // Ground check via velocity: if vertical velocity is very small, we're likely grounded
+    // Also use a simple ray cast approach
+    this.grounded = this._isGrounded(pos);
 
     // Calculate movement direction based on camera yaw
     const speed = this.sprint ? this.sprintSpeed : this.walkSpeed;
@@ -138,44 +130,82 @@ export class FirstPersonControls {
       -Math.sin(this.yawAngle)
     ).normalize();
 
-    // Build movement force
-    const force = new CANNON.Vec3(0, 0, 0);
+    // Build desired velocity
+    let desiredVx = 0;
+    let desiredVz = 0;
 
     if (this.moveForward) {
-      force.x += this._forward.x * speed;
-      force.z += this._forward.z * speed;
+      desiredVx += this._forward.x * speed;
+      desiredVz += this._forward.z * speed;
     }
     if (this.moveBackward) {
-      force.x -= this._forward.x * speed;
-      force.z -= this._forward.z * speed;
+      desiredVx -= this._forward.x * speed;
+      desiredVz -= this._forward.z * speed;
     }
     if (this.moveLeft) {
-      force.x -= this._right.x * speed;
-      force.z -= this._right.z * speed;
+      desiredVx -= this._right.x * speed;
+      desiredVz -= this._right.z * speed;
     }
     if (this.moveRight) {
-      force.x += this._right.x * speed;
-      force.z += this._right.z * speed;
+      desiredVx += this._right.x * speed;
+      desiredVz += this._right.z * speed;
     }
 
-    // Apply force
-    this.playerBody.applyForce(force);
+    // Apply as impulse for responsive movement
+    const accel = this.grounded ? 12.0 : 4.0;
+    const impulseX = (desiredVx - vel.x) * accel * deltaTime;
+    const impulseZ = (desiredVz - vel.z) * accel * deltaTime;
+
+    this.playerBody.applyImpulse({ x: impulseX, y: 0, z: impulseZ }, true);
+
+    // Jump
+    if (this.wantJump && this.grounded) {
+      this.playerBody.applyImpulse({ x: 0, y: this.jumpImpulse, z: 0 }, true);
+      this.grounded = false;
+    }
+    this.wantJump = false;
 
     // Update camera position from physics body
+    const newPos = this.playerBody.translation();
     this.camera.position.set(
-      this.playerBody.position.x,
-      this.playerBody.position.y + this.playerHeight,
-      this.playerBody.position.z
+      newPos.x,
+      newPos.y + this.playerHeight,
+      newPos.z
     );
 
     // Update camera rotation
     const euler = new THREE.Euler(this.pitchAngle, this.yawAngle, 0, 'YXZ');
     this.camera.quaternion.setFromEuler(euler);
 
-    // Prevent falling below the world
-    if (this.playerBody.position.y < -10) {
-      this.playerBody.position.set(0, 15, 0);
-      this.playerBody.velocity.set(0, 0, 0);
+    // Respawn if fell below the world
+    if (newPos.y < -15) {
+      this.playerBody.setTranslation({ x: 0, y: 15, z: 10 }, true);
+      this.playerBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
     }
+  }
+
+  _isGrounded(pos) {
+    // Cast a ray downward from below the capsule
+    const rayOrigin = { x: pos.x, y: pos.y - 0.3, z: pos.z };
+    const rayDir = { x: 0.0, y: -1.0, z: 0.0 };
+
+    if (!this._RayClass) return false;
+
+    const ray = new this._RayClass(rayOrigin, rayDir);
+    const hit = this.physicsWorld.castRay(ray, 0.6, true);
+
+    if (hit !== null) {
+      // Compare handles to exclude self-hit
+      const hitBody = hit.collider.parent();
+      if (hitBody.handle !== this.playerBody.handle) {
+        return hit.timeOfImpact < 0.6;
+      }
+    }
+    return false;
+  }
+
+  setRapierRef(RAPIER) {
+    this._rapierRef = RAPIER;
+    this._RayClass = RAPIER.Ray;
   }
 }
