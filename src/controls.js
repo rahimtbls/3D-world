@@ -130,7 +130,7 @@ export class FirstPersonControls {
       -Math.sin(this.yawAngle)
     ).normalize();
 
-    // Build desired velocity
+    // Build desired horizontal velocity
     let desiredVx = 0;
     let desiredVz = 0;
 
@@ -151,19 +151,18 @@ export class FirstPersonControls {
       desiredVz += this._right.z * speed;
     }
 
-    // Apply as impulse for responsive movement
-    const accel = this.grounded ? 12.0 : 4.0;
-    const impulseX = (desiredVx - vel.x) * accel * deltaTime;
-    const impulseZ = (desiredVz - vel.z) * accel * deltaTime;
-
-    this.playerBody.applyImpulse({ x: impulseX, y: 0, z: impulseZ }, true);
+    // Keep Y velocity from physics (gravity, jump) but set XZ directly
+    let newVy = vel.y;
 
     // Jump
     if (this.wantJump && this.grounded) {
-      this.playerBody.applyImpulse({ x: 0, y: this.jumpImpulse, z: 0 }, true);
+      newVy = this.jumpImpulse;
       this.grounded = false;
     }
     this.wantJump = false;
+
+    // Set velocity directly for responsive FPS controls
+    this.playerBody.setLinvel({ x: desiredVx, y: newVy, z: desiredVz }, true);
 
     // Update camera position from physics body
     const newPos = this.playerBody.translation();
